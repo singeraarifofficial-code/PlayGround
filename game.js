@@ -1,66 +1,266 @@
-(()=>{
-'use strict';
-const canvas=document.querySelector('#scene'),gl=canvas.getContext('webgl',{antialias:true,alpha:false,powerPreference:'low-power',depth:true})||canvas.getContext('experimental-webgl');
-if(!gl){document.querySelector('#card-copy').textContent='This browser does not support the graphics needed for the mountain. Try a newer browser.';return;}
-const $=s=>document.querySelector(s),hud=$('#hud'),center=$('#center'),controls=$('#controls');
-const vertex=`attribute vec3 aPosition; attribute vec3 aColor; uniform mat4 uMVP; uniform mat4 uModel; uniform vec3 uEye; varying vec3 vColor; varying float vFog; varying float vLight; void main(){vec4 world=uModel*vec4(aPosition,1.0);gl_Position=uMVP*vec4(aPosition,1.0);vColor=aColor;vFog=clamp((length(world.xyz-uEye)-65.0)/270.0,0.0,1.0);vLight=0.78+0.22*max(0.0,dot(normalize(vec3(0.25,0.8,0.55)),normalize(cross(dFdx(world.xyz),dFdy(world.xyz)))));}`;
-// Derivatives are not available in WebGL1 vertex shaders; lighting is baked into the carefully varied face colors.
-const vs=`attribute vec3 aPosition; attribute vec3 aColor; uniform mat4 uMVP; uniform mat4 uModel; uniform vec3 uEye; varying vec3 vColor; varying vec3 vWorld; varying float vFog; void main(){vec4 world=uModel*vec4(aPosition,1.0);gl_Position=uMVP*vec4(aPosition,1.0);vWorld=world.xyz;vColor=aColor;vFog=clamp((length(world.xyz-uEye)-75.0)/260.0,0.0,1.0);}`;
-const fs=`#extension GL_OES_standard_derivatives : enable
-precision mediump float; varying vec3 vColor; varying vec3 vWorld; varying float vFog; uniform vec3 uFogColor; float hash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);} void main(){vec3 n=normalize(cross(dFdx(vWorld),dFdy(vWorld)));vec3 light=normalize(vec3(-0.38,0.82,0.43));float diffuse=0.72+0.28*abs(dot(n,light));float grain=(hash(floor(vWorld.xz*23.0))-.5)*.055;float broad=sin(vWorld.x*.18+sin(vWorld.z*.11))*0.018;vec3 c=vColor*(diffuse+grain+broad);float sparkle=step(.994,hash(floor(vWorld.xz*67.0)))*0.22;c+=vec3(sparkle);gl_FragColor=vec4(mix(c,uFogColor,vFog),1.0);}`;
-function shader(type,src){const s=gl.createShader(type);gl.shaderSource(s,src);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(s));return s}
-gl.getExtension('OES_standard_derivatives');
-const program=gl.createProgram();gl.attachShader(program,shader(gl.VERTEX_SHADER,vs));gl.attachShader(program,shader(gl.FRAGMENT_SHADER,fs));gl.linkProgram(program);if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));gl.useProgram(program);
-const loc={p:gl.getAttribLocation(program,'aPosition'),c:gl.getAttribLocation(program,'aColor'),m:gl.getUniformLocation(program,'uMVP'),model:gl.getUniformLocation(program,'uModel'),eye:gl.getUniformLocation(program,'uEye'),fog:gl.getUniformLocation(program,'uFogColor')};
-const V=(x,y,z)=>[x,y,z], identity=()=>[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1];
-function perspective(fovy,aspect,near,far){const f=1/Math.tan(fovy/2),nf=1/(near-far);return [f/aspect,0,0,0,0,f,0,0,0,0,(far+near)*nf,-1,0,0,2*far*near*nf,0]}
-function lookAt(eye,target,up){let zx=eye[0]-target[0],zy=eye[1]-target[1],zz=eye[2]-target[2],l=Math.hypot(zx,zy,zz);zx/=l;zy/=l;zz/=l;let xx=up[1]*zz-up[2]*zy,xy=up[2]*zx-up[0]*zz,xz=up[0]*zy-up[1]*zx;l=Math.hypot(xx,xy,xz);xx/=l;xy/=l;xz/=l;const yx=zy*xz-zz*xy,yy=zz*xx-zx*xz,yz=zx*xy-zy*xx;return [xx,yx,zx,0,xy,yy,zy,0,xz,yz,zz,0,-(xx*eye[0]+xy*eye[1]+xz*eye[2]),-(yx*eye[0]+yy*eye[1]+yz*eye[2]),-(zx*eye[0]+zy*eye[1]+zz*eye[2]),1]}
-function mul(a,b){const o=new Array(16);for(let c=0;c<4;c++)for(let r=0;r<4;r++)o[c*4+r]=a[r]*b[c*4]+a[4+r]*b[c*4+1]+a[8+r]*b[c*4+2]+a[12+r]*b[c*4+3];return o}
-function modelAt(x,y,z){const m=identity();m[12]=x;m[13]=y;m[14]=z;return m}
-let resizeNeeded=true;function resize(){const dpr=Math.min(window.devicePixelRatio||1,1.65);const w=Math.max(1,Math.floor(innerWidth*dpr)),h=Math.max(1,Math.floor(innerHeight*dpr));if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;resizeNeeded=true;gl.viewport(0,0,w,h)}}window.addEventListener('resize',resize);resize();
-// Batched, low-poly scene geometry. A conservative device-pixel cap keeps the alpine world smooth on phones.
-let seed=18427;function rand(){seed=(seed*1664525+1013904223)>>>0;return seed/4294967296}
-const pos=[],col=[];function color(hex,f=1){return hex.map(c=>Math.max(0,Math.min(1,c*f)))}
-function tri(a,b,c,clr,shade=1){const k=color(clr,shade);for(const v of [a,b,c]){pos.push(...v);col.push(...k)}}
-function quad(a,b,c,d,clr,s=1){tri(a,b,c,clr,s);tri(a,c,d,clr,s*(0.96+rand()*.08))}
-function cone(x,y,z,r,h,clr,sides=7,snow=true){const base=[];for(let i=0;i<sides;i++){let a=i*Math.PI*2/sides;base.push([x+Math.cos(a)*r,y,z+Math.sin(a)*r])}const top=[x,y+h,z];for(let i=0;i<sides;i++){const n=(i+1)%sides,sh=.72+rand()*.45;tri(base[i],base[n],top,clr,sh);if(snow&&i%3===0){let t=.58;tri([base[i][0]*(1-t)+top[0]*t,base[i][1]*(1-t)+top[1]*t,base[i][2]*(1-t)+top[2]*t],[base[n][0]*(1-t)+top[0]*t,base[n][1]*(1-t)+top[1]*t,base[n][2]*(1-t)+top[2]*t],[x,y+h*.77,z], [0.89,.96,.98],.85+rand()*.25)}}}
-function pine(x,y,z,scale=1){const green=[[.055,.27,.31],[.07,.35,.39],[.10,.42,.45]];const trunk=[.34,.26,.19];cone(x,y,z,.12*scale,.8*scale,trunk,5,false);for(let i=0;i<3;i++){const r=(.8-i*.13)*scale,h=(1.45-i*.12)*scale,basey=y+(.38+i*.46)*scale;cone(x,basey,z,r,h,green[(rand()*green.length)|0],6,true)}}
-function mountain(x,z,r,h){const sides=7,ring=[];for(let i=0;i<sides;i++){const a=i*2*Math.PI/sides;ring.push([x+Math.cos(a)*r, -1.7+rand()*1.3,z+Math.sin(a)*r])}const peak=[x,-1.7+h,z];for(let i=0;i<sides;i++){const p=ring[i],q=ring[(i+1)%sides];tri(p,q,peak,rand()<.45?[.49,.73,.79]:[.64,.82,.86],.8+rand()*.3);if(i%2===0){const t=.67;tri([p[0]*(1-t)+peak[0]*t,p[1]*(1-t)+peak[1]*t,p[2]*(1-t)+peak[2]*t],[q[0]*(1-t)+peak[0]*t,q[1]*(1-t)+peak[1]*t,q[2]*(1-t)+peak[2]*t],[x,-1.7+h*.79,z],[.94,.98,1],.9)}}}
-const ground=(x,z)=>-1.2+Math.sin(z*.025+x*.22)*.12+Math.sin(x*.35+z*.012)*.09+Math.cos(z*.052)*.04;
-// gently rolling snow field
-const gx=42,gz=70,xmin=-56,xmax=56,zmin=-2550,zmax=45;for(let iz=0;iz<gz;iz++){const z1=zmax-(zmax-zmin)*iz/gz,z2=zmax-(zmax-zmin)*(iz+1)/gz;for(let ix=0;ix<gx;ix++){const x1=xmin+(xmax-xmin)*ix/gx,x2=xmin+(xmax-xmin)*(ix+1)/gx;const shade=.91+rand()*.11,base=[.78,.9,.94];quad([x1,ground(x1,z1),z1],[x2,ground(x2,z1),z1],[x2,ground(x2,z2),z2],[x1,ground(x1,z2),z2],base,shade)}}
-// Huge layered ridges build the distant alpine horizon
-mountain(-30,-155,45,46);mountain(29,-174,51,58);mountain(1,-212,62,76);mountain(-70,-228,55,63);mountain(73,-232,58,71);mountain(-7,-290,82,83);
-const obstacles=[],crystals=[];
-// Tree line and natural snowbanks, with deliberate clear runs down the middle
-for(let z=-8;z>-2390;z-=8.5){for(const side of [-1,1]){const x=side*(8.7+rand()*15);const sc=.7+rand()*.9;pine(x,ground(x,z),z,sc);if(rand()>.48){const x2=x+side*(2+rand()*4);pine(x2,ground(x2,z-3),z-3,.65+rand()*.9)}if(rand()>.55){let rx=side*(6.1+rand()*2.8);pine(rx,ground(rx,z-3.8),z-3.8,.7+rand()*.5)}}}
-// Obstacles use distinct safer/gap patterns, keeping each section readable from the camera.
-for(let i=0,z=-32;z>-2350;i++,z-=25+rand()*10){const lanes=[-4.4,0,4.4],blocked=i%4===0?1:2;let skip=(rand()*3)|0;for(let j=0;j<3;j++){if(blocked===1&&j===skip)continue;if(blocked===2&&j!==skip)continue;const x=lanes[j]+(rand()-.5)*.65,sc=.85+rand()*.55;pine(x,ground(x,z),z,sc);obstacles.push({x,z,r:.9*sc})}}
-for(let i=0,z=-23;z>-2350;i++,z-=17+rand()*8){const x=(rand()*2-1)*4.9;crystals.push({x,y:ground(x,z)+1.28,z,got:false,phase:rand()*6.28})}
-function makeBuffer(p,c){const b=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,b);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(p),gl.STATIC_DRAW);return b}
-const worldPos=pos,worldCol=col,worldP=makeBuffer(worldPos,worldCol),worldC=makeBuffer(worldCol,worldCol);
-// crystal batch is rebuilt only when a collectible is gathered
-function crystalGeometry(){const p=[],c=[];function t(a,b,d,clr){p.push(...a,...b,...d);for(let i=0;i<3;i++)c.push(...clr)}for(const q of crystals)if(!q.got){let x=q.x,y=q.y,z=q.z;const a=[x-.29,y,z],b=[x,y+.62,z],d=[x+.29,y,z],e=[x,y-.62,z],f=[x,y,z+.25],g=[x,y,z-.25];t(a,b,f,[.25,.91,.97]);t(b,d,f,[.73,.98,1]);t(d,e,f,[.25,.68,.83]);t(e,a,f,[.48,.87,.93]);t(a,b,g,[.68,.95,.98]);t(b,d,g,[.25,.77,.89]);t(d,e,g,[.47,.88,.95]);t(e,a,g,[.82,.98,1])}return {p,c}}
-let gem=crystalGeometry(),gemP=makeBuffer(gem.p,gem.c),gemC=makeBuffer(gem.c,gem.c);
-function bindDraw(bp,bc,n,mvp,model){gl.bindBuffer(gl.ARRAY_BUFFER,bp);gl.enableVertexAttribArray(loc.p);gl.vertexAttribPointer(loc.p,3,gl.FLOAT,false,0,0);gl.bindBuffer(gl.ARRAY_BUFFER,bc);gl.enableVertexAttribArray(loc.c);gl.vertexAttribPointer(loc.c,3,gl.FLOAT,false,0,0);gl.uniformMatrix4fv(loc.m,false,new Float32Array(mvp));gl.uniformMatrix4fv(loc.model,false,new Float32Array(model));gl.drawArrays(gl.TRIANGLES,0,n)}
-function box(p,c,x,y,z,w,h,d,clr){const x0=x-w/2,x1=x+w/2,y0=y-h/2,y1=y+h/2,z0=z-d/2,z1=z+d/2;const faces=[[[x0,y0,z0],[x1,y0,z0],[x1,y1,z0],[x0,y1,z0]],[[x1,y0,z1],[x0,y0,z1],[x0,y1,z1],[x1,y1,z1]],[[x0,y0,z1],[x0,y0,z0],[x0,y1,z0],[x0,y1,z1]],[[x1,y0,z0],[x1,y0,z1],[x1,y1,z1],[x1,y1,z0]],[[x0,y1,z0],[x1,y1,z0],[x1,y1,z1],[x0,y1,z1]],[[x0,y0,z1],[x1,y0,z1],[x1,y0,z0],[x0,y0,z0]]];for(let i=0;i<faces.length;i++)quad(...faces[i],clr,.82+i*.045)}
-function playerMesh(turn,t){const p=[],c=[];box(p,c,-.42,.04,.04,.76,.09,2.0,[.13,.47,.57]);box(p,c,.42,.04,.04,.76,.09,2.0,[.13,.47,.57]);box(p,c,0,.85,0,.48,.75,.42,[.92,.34,.21]);box(p,c,0,1.53,.02,.39,.39,.38,[.95,.72,.56]);box(p,c,0,1.76,.04,.44,.15,.44,[.95,.39,.22]);box(p,c,-.39,.87,0,.19,.66,.24,[.94,.67,.49]);box(p,c,.39,.87,0,.19,.66,.24,[.94,.67,.49]);box(p,c,-.52,.45,.25,.08,.85,.08,[.15,.25,.29]);box(p,c,.52,.45,.25,.08,.85,.08,[.15,.25,.29]);return {p,c}}
-const player=playerMesh(0,0),playerP=makeBuffer(player.p,player.c),playerC=makeBuffer(player.c,player.c);
-const state={running:false,paused:false,x:0,target:0,z:0,speed:0,dist:0,crystals:0,tilt:0,shake:0,prev:0};let best=Number(localStorage.getItem('frostline-best')||0);$('#best').textContent='BEST '+String(best).padStart(4,'0');
-const keys={};window.addEventListener('keydown',e=>{if(['ArrowLeft','ArrowRight',' ','ArrowUp','ArrowDown'].includes(e.key))e.preventDefault();keys[e.key]=true;if((e.key===' '||e.key==='Escape')&&state.running)togglePause()});window.addEventListener('keyup',e=>keys[e.key]=false);
-let held=0;document.querySelectorAll('[data-dir]').forEach(b=>{const on=e=>{e.preventDefault();held=Number(b.dataset.dir);state.target+=held*1.5};b.addEventListener('pointerdown',on);['pointerup','pointercancel','pointerleave'].forEach(ev=>b.addEventListener(ev,()=>held=0))});
-let pointerX=null;canvas.addEventListener('pointerdown',e=>{pointerX=e.clientX});canvas.addEventListener('pointermove',e=>{if(pointerX!==null){const dx=(e.clientX-pointerX)/innerWidth;state.target=Math.max(-6,Math.min(6,state.target+dx*15));pointerX=e.clientX}});canvas.addEventListener('pointerup',()=>pointerX=null);canvas.addEventListener('pointercancel',()=>pointerX=null);
-function begin(){state.running=true;state.paused=false;state.x=0;state.target=0;state.z=0;state.speed=12;state.dist=0;state.crystals=0;state.shake=0;crystals.forEach(q=>q.got=false);gem=crystalGeometry();gl.deleteBuffer(gemP);gl.deleteBuffer(gemC);gemP=makeBuffer(gem.p,gem.c);gemC=makeBuffer(gem.c,gem.c);$('#card-eyebrow').textContent='A QUIET RUN ABOVE THE CLOUDS';$('#card-title').innerHTML='Find your<br>flow.';$('#card-copy').textContent='Carve through the alpine forest, collect glacial crystals and see how far the mountain will take you.';$('#play').textContent='START YOUR RUN  ↗';center.classList.add('hidden');hud.classList.add('visible');controls.classList.add('visible');$('#hint').style.display='none';$('#pause').textContent='Ⅱ'}
-function endRun(){state.running=false;controls.classList.remove('visible');center.classList.remove('hidden');hud.classList.remove('visible');$('#card-eyebrow').textContent='THE MOUNTAIN ALWAYS WAITS';$('#card-title').innerHTML='Beautiful<br>run.';$('#card-copy').textContent=`You carved ${Math.floor(state.dist)} metres and found ${state.crystals} glacial crystals. Take a breath, then head back up.`;$('#play').textContent='RIDE AGAIN  ↗';if(state.dist>best){best=Math.floor(state.dist);localStorage.setItem('frostline-best',best);$('#best').textContent='BEST '+String(best).padStart(4,'0')}}
-function togglePause(){if(!state.running)return;state.paused=!state.paused;if(state.paused){center.classList.remove('hidden');$('#card-eyebrow').textContent='TAKE IN THE VIEW';$('#card-title').innerHTML='Run<br>paused.';$('#card-copy').textContent='The mountain can wait. Ready when you are.';$('#play').textContent='KEEP RIDING  ↗';$('#pause').textContent='▶'}else{center.classList.add('hidden');$('#pause').textContent='Ⅱ'}}
-$('#play').addEventListener('click',()=>{if(state.running&&state.paused){state.paused=false;center.classList.add('hidden');$('#pause').textContent='Ⅱ'}else begin()});$('#pause').addEventListener('click',togglePause);
-let toastTimer=0;function toast(){const e=$('#toast');e.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>e.classList.remove('show'),750)}
-function update(dt){if(!state.running||state.paused)return;dt=Math.min(dt,.04);const steer=(keys.ArrowLeft||keys.a?-1:0)+(keys.ArrowRight||keys.d?1:0);if(steer)state.target+=steer*dt*10;state.target=Math.max(-6.2,Math.min(6.2,state.target));state.x+=(state.target-state.x)*Math.min(1,dt*5.5);state.tilt+=(Math.max(-1,Math.min(1,(state.target-state.x)*.45))-state.tilt)*dt*5;state.speed=Math.min(24,state.speed+dt*1.25);state.z-=state.speed*dt;state.dist+=state.speed*dt*2.2;state.shake=Math.max(0,state.shake-dt*2.5);
-for(const o of obstacles){const dz=Math.abs(o.z-state.z);if(dz<.75&&Math.abs(o.x-state.x)<o.r+.38){state.shake=.55;state.speed=Math.max(8,state.speed*.52);state.target+=state.x>o.x?1.4:-1.4;$('#flash').classList.add('hit');setTimeout(()=>$('#flash').classList.remove('hit'),110);o.z=-100000;break}}
-for(const q of crystals){if(!q.got&&Math.abs(q.z-state.z)<1.0&&Math.abs(q.x-state.x)<.9){q.got=true;state.crystals++;gem=crystalGeometry();gl.deleteBuffer(gemP);gl.deleteBuffer(gemC);gemP=makeBuffer(gem.p,gem.c);gemC=makeBuffer(gem.c,gem.c);toast()}}
-$('#distance').innerHTML=Math.floor(state.dist)+'<span>M</span>';$('#crystals').textContent=state.crystals;$('#speed').textContent=Math.floor(state.speed*3.6)}
-function render(now){resize();const dt=state.prev?Math.min((now-state.prev)/1000,.05):0;state.prev=now;update(dt);const ratio=canvas.width/canvas.height;const fov=innerWidth<700?Math.PI/3.15:Math.PI/3.6;const px=state.x,py=ground(px,state.z);const eye=[px*.65,py+5.7+state.shake*.3,state.z+11.8],target=[px*.55,py+1.0,state.z-8];const vp=mul(perspective(fov,ratio,.1,900),lookAt(eye,target,[0,1,0]));gl.enable(gl.DEPTH_TEST);gl.clearColor(.72,.88,.94,1);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);gl.useProgram(program);gl.uniform3f(loc.eye,eye[0],eye[1],eye[2]);gl.uniform3f(loc.fog,.72,.88,.94);
-const unit=identity();bindDraw(worldP,worldC,worldPos.length/3,vp,unit);if(gem.p.length)bindDraw(gemP,gemC,gem.p.length/3,vp,unit);
-const bob=Math.sin(now*.009)*.035;const pm=modelAt(state.x,py+bob-.04,state.z);const a=state.tilt*.15,co=Math.cos(a),si=Math.sin(a);pm[0]=co;pm[2]=-si;pm[8]=si;pm[10]=co;bindDraw(playerP,playerC,player.p.length/3,mul(vp,pm),pm);
-requestAnimationFrame(render)}requestAnimationFrame(render);
-})();
+
+import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js';
+
+const canvas = document.querySelector('#scene');
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#c7e5ef');
+scene.fog = new THREE.FogExp2('#c7e5ef', 0.00185);
+const camera = new THREE.PerspectiveCamera(54, innerWidth / innerHeight, 0.1, 1500);
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'low-power' });
+renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 1.5));
+renderer.setSize(innerWidth, innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.12;
+scene.add(new THREE.HemisphereLight(0xe4f6ff, 0x7d9ca0, 2.1));
+const sun = new THREE.DirectionalLight(0xfff3d9, 2.8);
+sun.position.set(-80, 120, 45); scene.add(sun);
+
+const mats = {
+  snow: new THREE.MeshStandardMaterial({ color: 0xf1f8f8, roughness: .96, flatShading: true }),
+  trail: new THREE.MeshStandardMaterial({ color: 0xe9f3f3, roughness: .88, flatShading: true }),
+  pine: [0x356c67, 0x467c75, 0x5c8981].map(color => new THREE.MeshStandardMaterial({ color, roughness: .9, flatShading: true })),
+  trunk: new THREE.MeshStandardMaterial({ color: 0x665a50, roughness: 1 }),
+  rock: new THREE.MeshStandardMaterial({ color: 0x8b9b9b, roughness: 1, flatShading: true }),
+};
+const alpineHeight = (x, z) => z * .0049 + Math.sin(z * .023 + x * .06) * .17 + Math.sin(z * .008 - x * .13) * .23 + Math.cos(x * .17 + z * .015) * .12;
+const trailCenter = z => Math.sin(-z * .012) * 2.1 + Math.sin(-z * .032 + .6) * 1.05;
+
+function makeSnowfield() {
+  const width = 270, length = 2400, cols = 90, rows = 500, offset = -900;
+  const geo = new THREE.PlaneGeometry(width, length, cols, rows);
+  geo.rotateX(-Math.PI / 2);
+  const p = geo.attributes.position;
+  for (let i = 0; i < p.count; i++) p.setY(i, alpineHeight(p.getX(i), p.getZ(i) + offset));
+  geo.computeVertexNormals();
+  const field = new THREE.Mesh(geo, mats.snow); field.position.z = offset; scene.add(field);
+  const pathGeo = new THREE.PlaneGeometry(19, 2400, 8, 500); pathGeo.rotateX(-Math.PI / 2);
+  const a = pathGeo.attributes.position;
+  for (let i = 0; i < a.count; i++) {
+    const z = a.getZ(i) + offset, x = a.getX(i) + trailCenter(z);
+    a.setX(i, x); a.setY(i, alpineHeight(x, z) + .045);
+  }
+  pathGeo.computeVertexNormals();
+  const piste = new THREE.Mesh(pathGeo, mats.trail); piste.position.z = offset; scene.add(piste);
+  const lineMat = new THREE.MeshBasicMaterial({ color: 0xd7e9eb, transparent: true, opacity: .48 });
+  const marks = new THREE.Group();
+  for (let lane = -2; lane <= 2; lane++) for (let s = 18; s < 1870; s += 28) {
+    const z = -s, x = trailCenter(z) + lane * 2.7;
+    const mark = new THREE.Mesh(new THREE.BoxGeometry(.035, .012, 8 + (s % 3)), lineMat);
+    mark.position.set(x, alpineHeight(x, z) + .072, z); marks.add(mark);
+  }
+  scene.add(marks);
+}
+makeSnowfield();
+
+function addMountain(range, z, color, heightBase, seed) {
+  const vertices = [], indices = [], segments = 48;
+  for (let i = 0; i <= segments; i++) {
+    const x = -range + 2 * range * i / segments;
+    const peaks = Math.pow(Math.max(0, Math.sin(i * 1.63 + seed) * .64 + Math.sin(i * .49 + seed * 2) * .36), 1.8);
+    const h = heightBase + peaks * (range * (.11 + ((i * 19) % 13) / 100));
+    vertices.push(x, -6.5, z, x, h, z);
+    if (i < segments) { const j = i * 2; indices.push(j, j + 1, j + 2, j + 1, j + 3, j + 2); }
+  }
+  const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
+  geo.setIndex(indices); geo.computeVertexNormals();
+  scene.add(new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color, roughness: 1, flatShading: true, side: THREE.DoubleSide })));
+}
+addMountain(1000, -880, 0x8eabb6, 16, 2.4);
+addMountain(820, -940, 0xd8e8ec, 24, 5.2);
+addMountain(1240, -1030, 0xf4f8f5, 37, 1.1);
+
+const treeGeo = [new THREE.ConeGeometry(1,2.45,7,1),new THREE.ConeGeometry(.77,1.95,7,1),new THREE.ConeGeometry(.54,1.55,7,1)];
+const trunkGeo = new THREE.CylinderGeometry(.13,.2,1.25,6);
+const treeCounts = [980,980,980];
+const treeMeshes = mats.pine.map((mat,i)=>new THREE.InstancedMesh(treeGeo[i],mat,treeCounts[i]));
+const trunks = new THREE.InstancedMesh(trunkGeo,mats.trunk,treeCounts[0]);
+const temp = new THREE.Object3D(); let treeIndex=0, randState=231;
+const random=()=>{randState=(randState*1664525+1013904223)>>>0;return randState/4294967296;};
+for(let s=10;s<1860;s+=2.9) for(const side of [-1,1]) {
+  if(random()<.22) continue;
+  const z=-s, x=trailCenter(z)+side*(11+random()*43), scale=.68+random()*.85, y=alpineHeight(x,z);
+  temp.position.set(x,y+.54*scale,z); temp.rotation.set(0,random()*6.28,0); temp.scale.setScalar(scale); temp.updateMatrix(); trunks.setMatrixAt(treeIndex,temp.matrix);
+  for(let layer=0;layer<3;layer++) {
+    const radiusScale=scale*(1-layer*.13);
+    temp.position.set(x,y+(1.45+layer*.77)*scale,z); temp.rotation.set(0,random()*6.28,0);
+    temp.scale.set(radiusScale,scale*(.84+layer*.08),radiusScale); temp.updateMatrix(); treeMeshes[layer].setMatrixAt(treeIndex,temp.matrix);
+  }
+  treeIndex++;
+}
+for(const mesh of treeMeshes){mesh.count=treeIndex;mesh.instanceMatrix.needsUpdate=true;scene.add(mesh);}
+trunks.count=treeIndex;trunks.instanceMatrix.needsUpdate=true;scene.add(trunks);
+
+const rockGeo=new THREE.DodecahedronGeometry(1,0), rocks=new THREE.InstancedMesh(rockGeo,mats.rock,300), rockSites=[];
+for(let i=0;i<245;i++) {
+  const s=14+i*7.5+random()*6, lane=(random()*2-1)*11, z=-s, x=trailCenter(z)+lane, scale=.3+random()*.85;
+  temp.position.set(x,alpineHeight(x,z)+scale*.58,z); temp.rotation.set(random(),random()*6,random());
+  temp.scale.set(scale*(1+random()*.45),scale*.6,scale);temp.updateMatrix();rocks.setMatrixAt(i,temp.matrix);
+  rockSites.push({x,z,radius:.9+scale*.25});
+}
+rocks.count=rockSites.length;rocks.instanceMatrix.needsUpdate=true;scene.add(rocks);
+
+// A tiny low-poly rider gives the line a clear point of view.
+const rider = new THREE.Group();
+const riderParts = new THREE.Group(); rider.add(riderParts); scene.add(rider);
+const jacketMat = new THREE.MeshStandardMaterial({ color: 0xc76843, roughness: .8, flatShading: true });
+const darkMat = new THREE.MeshStandardMaterial({ color: 0x203e4d, roughness: .86, flatShading: true });
+const helmetMat = new THREE.MeshStandardMaterial({ color: 0xf3efe1, roughness: .52, flatShading: true });
+const goggleMat = new THREE.MeshStandardMaterial({ color: 0x49b8c5, metalness: .28, roughness: .2, emissive: 0x246e7a, emissiveIntensity: .17 });
+const boardMat = new THREE.MeshStandardMaterial({ color: 0x203f54, roughness: .48, metalness: .12 });
+const addShape = (geo, mat, parent, x, y, z, sx=1, sy=1, sz=1) => { const m = new THREE.Mesh(geo, mat); m.position.set(x,y,z); m.scale.set(sx,sy,sz); parent.add(m); return m; };
+for (const x of [-.29, .29]) {
+  const ski = addShape(new THREE.BoxGeometry(.13,.09,2.25), boardMat, riderParts, x, .13, 0, 1, 1, 1);
+  ski.rotation.x = -.025;
+  addShape(new THREE.SphereGeometry(.065,7,5), new THREE.MeshStandardMaterial({ color:0x9fd5db, roughness:.5 }), riderParts, x, .15, -1.11, 1, .7, .8);
+}
+addShape(new THREE.BoxGeometry(.52,.38,.42), darkMat, riderParts, 0, .56, .06);
+const torso = addShape(new THREE.CapsuleGeometry(.29,.55,4,7), jacketMat, riderParts, 0, 1.02, .04);
+torso.rotation.x = -.28;
+addShape(new THREE.SphereGeometry(.24,8,6), helmetMat, riderParts, 0, 1.66, -.05, 1, .88, 1.04);
+addShape(new THREE.BoxGeometry(.34,.095,.08), goggleMat, riderParts, 0, 1.68, -.275);
+for (const side of [-1,1]) {
+  const arm = addShape(new THREE.CylinderGeometry(.095,.12,.58,6), jacketMat, riderParts, side*.39, 1.02, -.03);
+  arm.rotation.z = side * -.62; arm.rotation.x = -.38;
+  const pole = addShape(new THREE.CylinderGeometry(.018,.025,.92,5), darkMat, riderParts, side*.66, .72, -.2);
+  pole.rotation.z = side * -.32; pole.rotation.x = -.13;
+  addShape(new THREE.SphereGeometry(.11,6,5), helmetMat, riderParts, side*.58, .47, -.25);
+}
+rider.scale.setScalar(.9);
+
+const crystalGeo = new THREE.OctahedronGeometry(.57, 0);
+const crystalMat = new THREE.MeshStandardMaterial({ color:0xa8eff1, emissive:0x42c7d0, emissiveIntensity:.75, roughness:.18, metalness:.15, flatShading:true });
+const crystalSites = [];
+for (let s = 36; s < 1860; s += 31 + random() * 16) {
+  const z = -s, x = trailCenter(z) + (random() * 2 - 1) * 7.2;
+  const gem = new THREE.Group();
+  const stone = new THREE.Mesh(crystalGeo, crystalMat); stone.scale.set(.8, 1.25, .8); gem.add(stone);
+  const halo = new THREE.Mesh(new THREE.TorusGeometry(.78,.025,5,20), new THREE.MeshBasicMaterial({ color:0x9af0ed, transparent:true, opacity:.7 })); halo.rotation.x = Math.PI/2; gem.add(halo);
+  gem.position.set(x, alpineHeight(x,z)+1.55, z);
+  scene.add(gem); crystalSites.push({ mesh:gem, x, z, got:false, phase:random()*6.28 });
+}
+
+// A small, lightweight snowfall layer adds scale and movement to the air.
+const flakeCount = 520;
+const flakePositions = new Float32Array(flakeCount * 3);
+for (let i=0; i<flakeCount; i++) {
+  flakePositions[i*3] = (random()-.5)*95;
+  flakePositions[i*3+1] = random()*42 - 2;
+  flakePositions[i*3+2] = -random()*115 + 25;
+}
+const flakeGeo = new THREE.BufferGeometry(); flakeGeo.setAttribute('position', new THREE.BufferAttribute(flakePositions,3));
+const flakes = new THREE.Points(flakeGeo, new THREE.PointsMaterial({ color:0xffffff, size:.095, transparent:true, opacity:.66, sizeAttenuation:true, depthWrite:false }));
+scene.add(flakes);
+
+const $ = s => document.querySelector(s);
+const intro = $('#intro'), result = $('#result'), pauseBtn = $('#pauseBtn');
+let running = false, paused = false, crashed = false, distance = 0, bestDistance = Number(localStorage.getItem('frostline-best') || 0), crystals = 0;
+let steer = 0, steerInput = 0, lateralVelocity = 0, speed = 0, lastTime = 0, totalTime = 0;
+let soundOn = true, audioContext = null, toastTimer = 0;
+$('#best').textContent = Math.floor(bestDistance);
+const pointer = { down:false, x:0 };
+function playChime() {
+  if (!soundOn) return;
+  try {
+    audioContext ||= new (window.AudioContext || window.webkitAudioContext)();
+    if (audioContext.state === 'suspended') audioContext.resume();
+    const osc = audioContext.createOscillator(), gain = audioContext.createGain();
+    osc.type = 'sine'; osc.frequency.setValueAtTime(660, audioContext.currentTime); osc.frequency.exponentialRampToValueAtTime(990, audioContext.currentTime+.12);
+    gain.gain.setValueAtTime(.035, audioContext.currentTime); gain.gain.exponentialRampToValueAtTime(.001, audioContext.currentTime+.22);
+    osc.connect(gain); gain.connect(audioContext.destination); osc.start(); osc.stop(audioContext.currentTime+.23);
+  } catch {}
+}
+function showToast() { const toast=$('#toast'); toast.classList.add('show'); clearTimeout(toastTimer); toastTimer=setTimeout(()=>toast.classList.remove('show'),900); }
+function startRun() {
+  distance=0; crystals=0; speed=0; steer=0; steerInput=0; lateralVelocity=0; running=true; paused=false; crashed=false;
+  for (const c of crystalSites) { c.got=false; c.mesh.visible=true; }
+  intro.classList.add('leaving'); document.querySelector('.game-shell').classList.add('playing'); result.hidden=true; $('#collection').hidden=false; $('#crystalCount').textContent='0'; pauseBtn.hidden=false;
+  $('#runLabel').textContent='IN THE FLOW';
+  setTimeout(()=>intro.hidden=true,480);
+}
+function finishRun() {
+  running=false; crashed=true; pauseBtn.hidden=true; document.querySelector('.game-shell').classList.remove('playing'); result.hidden=false; $('#collection').hidden=true;
+  const score=Math.floor(distance); $('#finalDistance').textContent=score.toLocaleString();
+  $('#resultTitle').textContent=score>bestDistance?'New personal best.':'Nice line.';
+  $('#resultSub').textContent=score>bestDistance?'The mountain has a new record holder.':'The mountain always has another run.';
+  if (score>bestDistance) { bestDistance=score; localStorage.setItem('frostline-best',String(score)); $('#best').textContent=score; }
+  $('#runLabel').textContent='RUN COMPLETE';
+}
+function togglePause() {
+  if (!running) return;
+  paused=!paused;
+  $('#runLabel').textContent=paused?'PAUSED':'IN THE FLOW';
+  pauseBtn.setAttribute('aria-label', paused?'Resume':'Pause');
+  pauseBtn.classList.toggle('is-paused',paused);
+}
+$('#startBtn').addEventListener('click', startRun);
+$('#againBtn').addEventListener('click', startRun);
+$('#pauseBtn').addEventListener('click', togglePause);
+$('#soundBtn').addEventListener('click', () => { soundOn=!soundOn; $('#soundBtn').textContent=soundOn?'♪':'♩'; $('#soundBtn').setAttribute('aria-label',soundOn?'Mute sound':'Enable sound'); });
+window.addEventListener('keydown', e => {
+  if (['ArrowLeft','ArrowRight',' ','a','d','A','D'].includes(e.key)) e.preventDefault();
+  if (e.key==='ArrowLeft'||e.key==='a'||e.key==='A') steerInput=-1;
+  if (e.key==='ArrowRight'||e.key==='d'||e.key==='D') steerInput=1;
+  if (e.key===' ' && !e.repeat) togglePause();
+  if (e.key==='Enter' && !running && !crashed) startRun();
+});
+window.addEventListener('keyup', e => { if (['ArrowLeft','a','A'].includes(e.key) && steerInput<0) steerInput=0; if (['ArrowRight','d','D'].includes(e.key) && steerInput>0) steerInput=0; });
+function bindHold(button, direction) {
+  const down=e=>{e.preventDefault(); steerInput=direction; button.setPointerCapture?.(e.pointerId);};
+  const up=e=>{e.preventDefault(); if(steerInput===direction) steerInput=0;};
+  button.addEventListener('pointerdown',down); button.addEventListener('pointerup',up); button.addEventListener('pointercancel',up); button.addEventListener('lostpointercapture',up);
+}
+bindHold($('#leftBtn'),-1); bindHold($('#rightBtn'),1);
+canvas.addEventListener('pointerdown', e => { if (e.pointerType==='touch' && running) { pointer.down=true; pointer.x=e.clientX; canvas.setPointerCapture(e.pointerId); } });
+canvas.addEventListener('pointermove', e => { if(pointer.down) steerInput=Math.max(-1,Math.min(1,(e.clientX-pointer.x)/(innerWidth*.22))); });
+const releasePointer=()=>{pointer.down=false; if (Math.abs(steerInput)<.16) steerInput=0;};
+canvas.addEventListener('pointerup',releasePointer); canvas.addEventListener('pointercancel',releasePointer);
+
+function resize() { camera.aspect=innerWidth/innerHeight; camera.fov=innerWidth<700?59:54; camera.updateProjectionMatrix(); renderer.setPixelRatio(Math.min(devicePixelRatio||1,innerWidth<700?1.35:1.55)); renderer.setSize(innerWidth,innerHeight); }
+window.addEventListener('resize',resize);
+
+function animate(now=0) {
+  requestAnimationFrame(animate);
+  const dt=Math.min(.04,Math.max(0,(now-lastTime)/1000||0)); lastTime=now; totalTime+=dt;
+  if(running && !paused) {
+    speed=Math.min(67,48+distance*.018);
+    distance+=speed/3.6*dt;
+    steer+=(steerInput-steer)*Math.min(1,dt*4.4);
+    const playerZ=-distance, center=trailCenter(playerZ), playerX=center+steer*8.15, ground=alpineHeight(playerX,playerZ);
+    rider.position.set(playerX,ground+.12,playerZ);
+    riderParts.rotation.z=-steer*.16;
+    riderParts.rotation.x=Math.sin(totalTime*5)*.012;
+    rider.rotation.y=-steer*.09;
+    for(const rock of rockSites) {
+      const dz=Math.abs(rock.z-playerZ);
+      if(dz<1.6 && Math.abs(rock.x-playerX)<rock.radius+.55) { finishRun(); break; }
+    }
+    if(running) for(const c of crystalSites) {
+      if(c.got) continue;
+      if(Math.abs(c.z-playerZ)<1.9 && Math.abs(c.x-playerX)<1.6) {
+        c.got=true; c.mesh.visible=false; crystals++; $('#crystalCount').textContent=crystals; showToast(); playChime();
+      }
+    }
+    $('#distance').textContent=Math.floor(distance).toLocaleString();
+    $('#speed').textContent=Math.round(speed);
+  }
+  const playerZ=-distance, playerX=trailCenter(playerZ)+steer*8.15, ground=alpineHeight(playerX,playerZ);
+  rider.position.set(playerX,ground+.12,playerZ);
+  const camTarget=new THREE.Vector3(playerX*.42+trailCenter(playerZ-24)*.58,ground-1.2,playerZ-23);
+  camera.position.lerp(new THREE.Vector3(playerX*.57,ground+7.5,playerZ+11),Math.min(1,dt*3.1));
+  camera.lookAt(camTarget);
+  for(const c of crystalSites) if(!c.got) {
+    c.mesh.rotation.y=totalTime*.82+c.phase; c.mesh.position.y=alpineHeight(c.x,c.z)+1.55+Math.sin(totalTime*2+c.phase)*.12;
+  }
+  const f=flakes.geometry.attributes.position;
+  for(let i=0;i<flakeCount;i++) {
+    let y=f.getY(i)-dt*(running&&!paused?speed/3.6+2:3.5);
+    let z=f.getZ(i), x=f.getX(i);
+    if(y<ground-4 || y<camera.position.y-18) { y=camera.position.y+12+random()*12; z=playerZ-random()*95+18; x=playerX+(random()-.5)*95; }
+    f.setXYZ(i,x,y,z);
+  }
+  f.needsUpdate=true;
+  renderer.render(scene,camera);
+}
+requestAnimationFrame(animate);
+
